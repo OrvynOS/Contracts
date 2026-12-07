@@ -168,11 +168,11 @@ contract OrvynNFTTest is Test {
         c.transferFrom(bob, carol, 2); // sold elsewhere
         vm.stopPrank();
         vm.prank(carol);
-        vm.expectRevert(OrvynNFTMarket.NotOwner.selector);
+        vm.expectRevert(OrvynNFTMarket.Inactive.selector);
         market.buy{value: 1 ether}(id2);
         vm.warp(block.timestamp + 2 hours);
         vm.prank(carol);
-        vm.expectRevert(OrvynNFTMarket.Expired.selector);
+        vm.expectRevert(OrvynNFTMarket.Inactive.selector);
         market.buy{value: 1 ether}(id);
         vm.prank(carol);
         vm.expectRevert(OrvynNFTMarket.NotYours.selector);
@@ -279,5 +279,63 @@ contract OrvynNFTTest is Test {
         vm.prank(bob);
         col.mint(1);
         assertEq(pts.balanceOf(bob), 500, "minting doesn't spend points");
+    }
+    function test_listManyAndSweep() public {
+        OrvynNFTCollection c = make(0, address(0));
+        vm.prank(bob);
+        c.mint(3);
+        address[] memory nfts = new address[](3);
+        uint256[] memory tokenIds = new uint256[](3);
+        uint256[] memory prices = new uint256[](3);
+        for (uint256 i; i < 3; ++i) {
+            (nfts[i], tokenIds[i], prices[i]) = (address(c), i + 1, (i + 1) * 1 ether);
+        }
+        vm.startPrank(bob);
+        c.setApprovalForAll(address(market), true);
+        uint256[] memory ids = market.listMany(nfts, tokenIds, prices, 0);
+        c.transferFrom(bob, alice, 2); // one goes elsewhere
+        vm.stopPrank();
+        uint256 before = carol.balance;
+        vm.prank(carol);
+        uint256 bought = market.buyMany{value: 10 ether}(ids);
+        assertEq(bought, 2, "the one that went is skipped");
+        assertEq(c.ownerOf(1), carol);
+        assertEq(c.ownerOf(3), carol);
+        assertEq(before - carol.balance, 4 ether, "1 + 3, the rest sent back");
+        vm.prank(carol);
+        vm.expectRevert(OrvynNFTMarket.NothingBought.selector);
+        market.buyMany{value: 10 ether}(ids);
+    }
+
+    function test_collectionOffers() public {
+        OrvynNFTCollection c = make(0, address(0));
+        vm.prank(bob);
+        c.mint(3);
+        vm.prank(carol);
+        vm.expectRevert(OrvynNFTMarket.WrongPayment.selector);
+        market.makeCollectionOffer{value: 1 ether}(address(c), 1 ether, 2, 0);
+        vm.prank(carol);
+        uint256 id = market.makeCollectionOffer{value: 2 ether}(address(c), 1 ether, 2, 0);
+        vm.startPrank(bob);
+        c.setApprovalForAll(address(market), true);
+        market.list(address(c), 2, 5 ether, 0);
+        market.acceptCollectionOffer(id, 1);
+        market.acceptCollectionOffer(id, 2);
+        vm.expectRevert(OrvynNFTMarket.Inactive.selector);
+        market.acceptCollectionOffer(id, 3);
+        vm.stopPrank();
+        assertEq(c.ownerOf(1), carol);
+        assertEq(c.ownerOf(2), carol);
+        assertEq(market.currentListing(address(c), 2), 0, "selling to the offer ends the listing");
+        assertEq(treasury.balance, 0.04 ether);
+        // the rest comes back
+        vm.prank(carol);
+        uint256 id2 = market.makeCollectionOffer{value: 3 ether}(address(c), 1 ether, 3, 0);
+        vm.prank(bob);
+        market.acceptCollectionOffer(id2, 3);
+        uint256 before = carol.balance;
+        vm.prank(carol);
+        market.cancelCollectionOffer(id2);
+        assertEq(carol.balance - before, 2 ether);
     }
 }
